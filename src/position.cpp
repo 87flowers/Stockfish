@@ -32,16 +32,13 @@
 #include <string_view>
 
 #include "bitboard.h"
+#include "geometry.h"
 #include "history.h"
 #include "misc.h"
 #include "movegen.h"
 #include "syzygy/tbprobe.h"
 #include "uci.h"
 #include "zobrist.h"
-
-#ifdef USE_AVX512ICL
-    #include "geometry.h"
-#endif
 
 using std::string;
 
@@ -726,9 +723,9 @@ void Position::update_slider_blockers(Color c) const {
     st->pinners[~c]        = 0;
 
     // Snipers are sliders that attack 's' when a piece and other snipers are removed
-    Bitboard snipers = ((attacks_bb(ROOK, ksq) & pieces(QUEEN, ROOK))
-                        | (attacks_bb(BISHOP, ksq) & pieces(QUEEN, BISHOP)))
-                     & pieces(~c);
+    Bitboard snipers   = ((attacks_bb(ROOK, ksq) & pieces(QUEEN, ROOK))
+                          | (attacks_bb(BISHOP, ksq) & pieces(QUEEN, BISHOP)))
+                       & pieces(~c);
     Bitboard occupancy = pieces() ^ snipers;
 
     while (snipers)
@@ -1198,11 +1195,22 @@ void Position::undo_move(Move m) {
     assert(pos_is_ok());
 }
 
-#ifdef USE_AVX512ICL
+inline void add_dirty_threat(DirtyThreats* const dts,
+                             bool                putPiece,
+                             Piece               pc,
+                             Piece               threatened,
+                             Square              s,
+                             Square              threatenedSq) {
+    dts->list.push_back({pc, threatened, s, threatenedSq, putPiece});
+}
+
+#if HAS_GEOMETRY
 
 template<bool PutPiece, bool Incoming>
 void write_multiple_dirties(
-  __m512i squares, __m512i pieces, u64 br, Piece pc, Square s, DirtyThreats* dts) {
+  Geometry::vec squares, Geometry::vec pieces, u64 br, Piece pc, Square s, DirtyThreats* dts) {
+    #ifdef USE_AVX512ICL
+
     static_assert(sizeof(DirtyThreat) == 4);
 
     const int dt_count = popcount(br);
@@ -1231,11 +1239,31 @@ void write_multiple_dirties(
     const __m512i dirties =
       _mm512_ternarylogic_epi32(template_v, threat_squares, threat_pieces, 254 /* A | B | C */);
     _mm512_storeu_si512(write, dirties);
+
+    #else
+
+    std::array<Square, 64> squares_array;
+    std::array<Piece, 64>  pieces_array;
+    std::memcpy(squares_array.data(), &squares, sizeof(squares));
+    std::memcpy(pieces_array.data(), &pieces, sizeof(pieces));
+
+    for (; br; br &= br - 1)
+    {
+        const int i = static_cast<int>(lsb(br));
+        if constexpr (Incoming)
+            add_dirty_threat(dts, PutPiece, pieces_array[i], pc, squares_array[i], s);
+        else
+            add_dirty_threat(dts, PutPiece, pc, pieces_array[i], s, squares_array[i]);
+    }
+
+    #endif
 }
 
 template<bool PutPiece>
 void write_slider_dirties(
-  __m512i squares, __m512i pieces, u64 sliders, u64 victims, DirtyThreats* dts) {
+  Geometry::vec squares, Geometry::vec pieces, u64 sliders, u64 victims, DirtyThreats* dts) {
+    #ifdef USE_AVX512ICL
+
     static_assert(sizeof(DirtyThreat) == 4);
 
     const int dt_count = popcount(victims);
@@ -1262,6 +1290,23 @@ void write_slider_dirties(
     if constexpr (!PutPiece)
         dirties = _mm256_or_si256(dirties, _mm256_set1_epi32(0x80000000));
     _mm256_storeu_si256((__m256i*) write, dirties);
+
+    #else
+
+    std::array<Square, 64> squares_array;
+    std::array<Piece, 64>  pieces_array;
+    std::memcpy(squares_array.data(), &squares, sizeof(squares));
+    std::memcpy(pieces_array.data(), &pieces, sizeof(pieces));
+
+    for (; sliders; sliders &= sliders - 1, victims &= victims - 1)
+    {
+        const int i = static_cast<int>(lsb(sliders));
+        const int j = (static_cast<int>(lsb(victims)) + 32) % 64;
+        add_dirty_threat(dts, !PutPiece, pieces_array[i], pieces_array[j], squares_array[i],
+                         squares_array[j]);
+    }
+
+    #endif
 }
 
 template<bool PutPiece, bool ComputeRay, class NoRaysContaining>
@@ -1380,15 +1425,6 @@ void update_piece_threats_on_mutate(
 
 #else
 
-inline void add_dirty_threat(DirtyThreats* const dts,
-                             bool                putPiece,
-                             Piece               pc,
-                             Piece               threatened,
-                             Square              s,
-                             Square              threatenedSq) {
-    dts->list.push_back({pc, threatened, s, threatenedSq, putPiece});
-}
-
 constexpr bool can_slider_threat(Piece pc, Piece slider) {
     return type_of(pc) != QUEEN || type_of(slider) == QUEEN;
 }
@@ -1445,15 +1481,15 @@ void Position::update_piece_threats(Piece               pc,
         return;
     }
 
-    const Bitboard threatTargets = pt == PAWN                 ? pieces(KNIGHT, ROOK)
-                                 : pt == BISHOP || pt == ROOK ? pieces(PAWN, KNIGHT, BISHOP, ROOK)
-                                                              : occupiedNoK;
-    Bitboard       threatened    = (pt == BISHOP  ? bAttacks
-                                    : pt == ROOK  ? rAttacks
-                                    : pt == QUEEN ? sliderAttacks
-                                                  : attacks_bb(pt, s, color_of(pc)))
-                        & threatTargets;
-    Bitboard incomingThreats = attacks_bb(KNIGHT, s) & pieces(KNIGHT);
+    const Bitboard threatTargets   = pt == PAWN                 ? pieces(KNIGHT, ROOK)
+                                   : pt == BISHOP || pt == ROOK ? pieces(PAWN, KNIGHT, BISHOP, ROOK)
+                                                                : occupiedNoK;
+    Bitboard       threatened      = (pt == BISHOP  ? bAttacks
+                                      : pt == ROOK  ? rAttacks
+                                      : pt == QUEEN ? sliderAttacks
+                                                    : attacks_bb(pt, s, color_of(pc)))
+                                   & threatTargets;
+    Bitboard       incomingThreats = attacks_bb(KNIGHT, s) & pieces(KNIGHT);
 
     if (pt == KNIGHT || pt == ROOK)
         incomingThreats |= (attacks_bb(PAWN, s, WHITE) & pieces(BLACK, PAWN))

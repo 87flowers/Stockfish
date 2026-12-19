@@ -176,66 +176,162 @@ constexpr auto IncomingInclusions = [] {
     return lut;
 }();
 
-#ifdef USE_AVX512ICL
-
-static u64 non_zero(__m512i v) { return _mm512_test_epi8_mask(v, v); }
-static u64 non_king(__m512i v) {
-    return non_zero(_mm512_and_si512(v, _mm512_set1_epi8(~Geometry::PBIT_KING)));
-}
-
-static u64 ray_flip(u64 br) { return (br << 32) | (br >> 32); }
-static u64 ray_fill(u64 br) {
+inline u64 ray_flip(u64 br) { return (br << 32) | (br >> 32); }
+inline u64 ray_fill(u64 br) {
     br = (br + 0x7E7E7E7E7E7E7E7EULL) & 0x8080808080808080ULL;
     return br - (br >> 7);
 }
 
-inline __m512i rayspace_permutation_for(Square s) {
-    return _mm512_loadu_epi8(Permuations[s].data());
+#ifdef USE_AVX512ICL
+
+    #define HAS_GEOMETRY 1
+
+using vec = __m512i;
+
+inline u64 non_zero(vec v) { return _mm512_test_epi8_mask(v, v); }
+inline u64 non_king(vec v) {
+    return non_zero(_mm512_and_si512(v, _mm512_set1_epi8(~Geometry::PBIT_KING)));
 }
 
-inline __m512i permute_board(__m512i squares, __m512i board) {
-    return _mm512_permutexvar_epi8(squares, board);
-}
+inline vec rayspace_permutation_for(Square s) { return _mm512_loadu_epi8(Permuations[s].data()); }
 
-inline __m512i permute_board(__m512i squares, const std::array<Piece, SQUARE_NB>& board) {
+inline vec permute_board(vec squares, vec board) { return _mm512_permutexvar_epi8(squares, board); }
+
+inline vec permute_board(vec squares, const std::array<Piece, SQUARE_NB>& board) {
     return permute_board(squares, _mm512_loadu_epi8(board.data()));
 }
 
-inline u64 exclusion_mask(__m512i squares, Square s) {
+inline u64 exclusion_mask(vec squares, Square s) {
     return _mm512_cmpneq_epi8_mask(squares, _mm512_set1_epi8(s));
 }
 
-inline __m512i convert_pieces_to_pbit(__m512i squares, __m512i pieces) {
+inline vec convert_pieces_to_pbit(vec squares, vec pieces) {
     const u64 valid = _mm512_cmpneq_epi8_mask(squares, _mm512_set1_epi8(SQ_NONE));
     return _mm512_maskz_shuffle_epi8(
       valid, _mm512_broadcast_i32x4(_mm_loadu_epi8(PieceToPieceBit.data())), pieces);
 }
 
-inline u64 find_closest(__m512i pbit) {
+inline u64 find_closest(vec pbit) {
     const u64 occupied = non_zero(pbit);
     const u64 o        = occupied | 0x8181818181818181ULL;
     return (o ^ (o - 0x0303030303030303ULL)) & occupied;
 }
 
-inline u64 outgoing_threats(Piece pc, __m512i pbit, u64 closest) {
+inline u64 outgoing_threats(Piece pc, vec pbit, u64 closest) {
     return OutgoingThreatsMask[pc]
          & non_zero(_mm512_and_si512(pbit, _mm512_set1_epi8(OutgoingInclusions[pc]))) & closest;
 }
 
-inline u64 incoming_threats(Piece pc, __m512i pbit, u64 closest) {
+inline u64 incoming_threats(Piece pc, vec pbit, u64 closest) {
     return non_zero(
              _mm512_and_si512(_mm512_and_si512(pbit, _mm512_loadu_epi8(IncomingThreatsMask.data())),
                               _mm512_set1_epi8(IncomingInclusions[pc])))
          & closest;
 }
 
-inline u64 find_sliders(__m512i pbit, u64 closest) {
+inline u64 find_sliders(vec pbit, u64 closest) {
     return non_zero(_mm512_and_si512(pbit, _mm512_loadu_epi8(SliderMask.data()))) & closest;
+}
+
+#endif
+
+#ifdef USE_NEON
+
+    #define HAS_GEOMETRY 1
+
+using vec = uint8x16x4_t;
+
+inline u64 to_mask(vec v) {
+    const uint8x16_t mask{0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
+                          0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80};
+    const auto       v = vpaddq_u8(vpaddq_u8(raw.val[0] & mask, raw.val[1] & mask),
+                                   vpaddq_u8(raw.val[2] & mask, raw.val[3] & mask));
+    return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(v, v)), 0);
+}
+inline vec set1(u8 x) {
+    const uint8x16_t vx = vdupq_n_u8(x);
+    return {{vx, vx, vx, vx}};
+}
+
+inline u64 non_zero(vec v) {
+    return to_mask({{
+      vtstq_u8(v.val[0], v.val[0]),
+      vtstq_u8(v.val[1], v.val[1]),
+      vtstq_u8(v.val[2], v.val[2]),
+      vtstq_u8(v.val[3], v.val[3]),
+    }});
+}
+inline u64 non_king(vec v) { return non_zero(v & set1(~Geometry::PBIT_KING)); }
+
+inline vec rayspace_permutation_for(Square s) {
+    return vld1q_u8_x4(reinterpret_cast<const u8*>(Permuations[s].data()));
+}
+
+inline vec permute_board(vec squares, vec board) {
+    return {{
+      vqtbl4q_u8(board, squares.val[0]),
+      vqtbl4q_u8(board, squares.val[1]),
+      vqtbl4q_u8(board, squares.val[2]),
+      vqtbl4q_u8(board, squares.val[3]),
+    }};
+}
+
+inline vec permute_board(vec squares, const std::array<Piece, SQUARE_NB>& board) {
+    return permute_board(squares, vld1q_u8_x4(reinterpret_cast<const u8*>(board.data())));
+}
+
+inline u64 exclusion_mask(vec squares, Square s) {
+    const vec iota{{{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+                    {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
+                    {32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47},
+                    {48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63}}};
+
+    const auto ignoreVec = vdupq_n_u8(static_cast<u8>(s));
+    return ~to_mask({{
+      vceqq_u8(iota.val[0], ignoreVec),
+      vceqq_u8(iota.val[1], ignoreVec),
+      vceqq_u8(iota.val[2], ignoreVec),
+      vceqq_u8(iota.val[3], ignoreVec),
+    }});
+}
+
+inline vec convert_pieces_to_pbit(vec squares, vec pieces) {
+    const auto lut = vld1q_u8(reinterpret_cast<const u8*>(PieceToPieceBit.data()));
+    return {{
+      vandq_u8(vqtbl1q_u8(lut, pieces.val[0]), vmvnq_u8(vshrq_n_s8(squares.val[0], 6))),
+      vandq_u8(vqtbl1q_u8(lut, pieces.val[1]), vmvnq_u8(vshrq_n_s8(squares.val[1], 6))),
+      vandq_u8(vqtbl1q_u8(lut, pieces.val[2]), vmvnq_u8(vshrq_n_s8(squares.val[2], 6))),
+      vandq_u8(vqtbl1q_u8(lut, pieces.val[3]), vmvnq_u8(vshrq_n_s8(squares.val[3], 6))),
+    }};
+}
+
+inline u64 find_closest(vec pbit) {
+    const u64 occupied = non_zero(pbit);
+    const u64 o        = occupied | 0x8181818181818181ULL;
+    return (o ^ (o - 0x0303030303030303ULL)) & occupied;
+}
+
+inline u64 outgoing_threats(Piece pc, vec pbit, u64 closest) {
+    return OutgoingThreatsMask[pc] & non_zero(pbit & set1(OutgoingInclusions[pc])) & closest;
+}
+
+inline u64 incoming_threats(Piece pc, vec pbit, u64 closest) {
+    return non_zero(pbit & vld1q_u8_x4(reinterpret_cast<const u8*>(IncomingThreatsMask.data()))
+                    & set1(IncomingInclusions[pc]))
+         & closest;
+}
+
+inline u64 find_sliders(vec pbit, u64 closest) {
+    return non_zero(pbit & vld1q_u8_x4(reinterpret_cast<const u8*>(SliderMask.data()))) & closest;
 }
 
 #endif
 
 }
 }
+
+#ifndef HAS_GEOMETRY
+    #define HAS_GEOMETRY 0
+#endif
 
 #endif
