@@ -176,61 +176,171 @@ constexpr auto IncomingInclusions = [] {
     return lut;
 }();
 
-#ifdef USE_AVX512ICL
-
-static u64 non_zero(__m512i v) { return _mm512_test_epi8_mask(v, v); }
-static u64 non_king(__m512i v) {
-    return non_zero(_mm512_and_si512(v, _mm512_set1_epi8(~Geometry::PBIT_KING)));
-}
-
-static u64 ray_flip(u64 br) { return (br << 32) | (br >> 32); }
-static u64 ray_fill(u64 br) {
+inline u64 ray_flip(u64 br) { return (br << 32) | (br >> 32); }
+inline u64 ray_fill(u64 br) {
     br = (br + 0x7E7E7E7E7E7E7E7EULL) & 0x8080808080808080ULL;
     return br - (br >> 7);
 }
 
-inline __m512i rayspace_permutation_for(Square s) {
-    return _mm512_loadu_epi8(Permuations[s].data());
+#if defined(USE_AVX512ICL)
+
+using Vec = __m512i;
+
+inline Vec  load(const void* ptr) { return _mm512_loadu_epi8(ptr); }
+inline void store(void* ptr, Vec v) { return _mm512_storeu_si512(ptr, v); }
+
+inline Vec set_square(Vec mb, Square s, Piece pc) {
+    return _mm512_mask_blend_epi8(square_bb(s), mb, _mm512_set1_epi8(pc));
 }
 
-inline __m512i permute_board(__m512i squares, __m512i board) {
+inline Vec set1(u8 x) { return _mm512_set1_epi8(x); }
+
+inline u64 non_zero(Vec v) { return _mm512_test_epi8_mask(v, v); }
+inline u64 exclusion_mask(Vec squares, Square s) {
+    return _mm512_cmpneq_epi8_mask(squares, set1(s));
+}
+
+#elif defined(USE_AVX2)
+
+    #if defined(__GNUC__)
+        #pragma GCC diagnostic push
+        #pragma GCC diagnostic ignored "-Wignored-attributes"
+    #endif
+
+using Vec = std::array<__m256i, 2>;
+
+    #if defined(__GNUC__)
+        #pragma GCC diagnostic pop
+    #endif
+
+inline const auto iota = [] {
+    return Vec{_mm256_set_epi8(31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15,
+                               14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0),
+               _mm256_set_epi8(63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47,
+                               46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32)};
+}();
+
+inline Vec load(const void* ptr) {
+    return {
+      _mm256_loadu_si256(static_cast<const __m256i*>(ptr) + 0),
+      _mm256_loadu_si256(static_cast<const __m256i*>(ptr) + 1),
+    };
+}
+
+inline Vec store(void* ptr, Vec v) {
+    _mm256_storeu_si256(static_cast<__m256i*>(ptr) + 0, v[0]);
+    _mm256_storeu_si256(static_cast<__m256i*>(ptr) + 1, v[1]);
+}
+
+inline Vec set_square(Vec mb, Square s, Piece pc) {
+    const auto sv  = _mm256_set1_epi8(s);
+    const auto pcv = _mm256_set1_epi8(pc);
+    return {
+      _mm256_blendv_epi8(mb[0], pcv, _mm256_cmpeq_epi8(sv, iota[0])),
+      _mm256_blendv_epi8(mb[1], pcv, _mm256_cmpeq_epi8(sv, iota[1])),
+    };
+}
+
+inline u64 to_mask(Vec v) {
+    return static_cast<u32>(_mm256_movemask_epi8(v[0]))
+         | (static_cast<u64>(_mm256_movemask_epi8(v[1])) << 32);
+}
+inline u64 non_zero(Vec v) {
+    return ~to_mask({
+      _mm256_cmpeq_epi8(v[0], _mm256_setzero_si256()),
+      _mm256_cmpeq_epi8(v[1], _mm256_setzero_si256()),
+    });
+}
+
+inline Vec set1(u8 x) { return {_mm256_set1_epi8(x), _mm256_set1_epi8(x)}; }
+inline Vec operator&(Vec x, Vec y) {
+    return {_mm256_and_si256(x[0], y[0]), _mm256_and_si256(x[1], y[1])};
+}
+
+inline u64 exclusion_mask(Vec squares, Square s) {
+    return ~to_mask({
+      _mm256_cmpeq_epi8(squares[0], _mm256_set1_epi8(s)),
+      _mm256_cmpeq_epi8(squares[1], _mm256_set1_epi8(s)),
+    });
+}
+
+#endif
+
+#ifdef USE_AVX2
+
+inline u64 non_king(Vec v) { return non_zero(v & set1(~Geometry::PBIT_KING)); }
+
+inline Vec rayspace_permutation_for(Square s) { return load(Permuations[s].data()); }
+
+inline Vec permute_board(Vec squares, Vec board) {
+    #ifdef USE_AVX512ICL
     return _mm512_permutexvar_epi8(squares, board);
+    #else
+    const auto halfSwizzler = [](__m256i bytes0, __m256i bytes1, __m256i idxs) {
+        const auto mask0 = _mm256_slli_epi64(idxs, 2);
+        const auto mask1 = _mm256_slli_epi64(idxs, 3);
+
+        const auto lolo0 =
+          _mm256_shuffle_epi8(_mm256_permute2x128_si256(bytes0, bytes0, 0x00), idxs);
+        const auto hihi0 =
+          _mm256_shuffle_epi8(_mm256_permute2x128_si256(bytes0, bytes0, 0x11), idxs);
+        const auto x = _mm256_blendv_epi8(lolo0, hihi0, mask1);
+
+        const auto lolo1 =
+          _mm256_shuffle_epi8(_mm256_permute2x128_si256(bytes1, bytes1, 0x00), idxs);
+        const auto hihi1 =
+          _mm256_shuffle_epi8(_mm256_permute2x128_si256(bytes1, bytes1, 0x11), idxs);
+        const auto y = _mm256_blendv_epi8(lolo1, hihi1, mask1);
+
+        return _mm256_blendv_epi8(x, y, mask0);
+    };
+    return {
+      halfSwizzler(board[0], board[1], squares[0]),
+      halfSwizzler(board[0], board[1], squares[1]),
+    };
+    #endif
 }
 
-inline __m512i permute_board(__m512i squares, const std::array<Piece, SQUARE_NB>& board) {
-    return permute_board(squares, _mm512_loadu_epi8(board.data()));
+inline Vec permute_board(Vec squares, const std::array<Piece, SQUARE_NB>& board) {
+    return permute_board(squares, load(board.data()));
 }
 
-inline u64 exclusion_mask(__m512i squares, Square s) {
-    return _mm512_cmpneq_epi8_mask(squares, _mm512_set1_epi8(s));
+inline Vec convert_pieces_to_pbit(Vec squares, Vec pieces) {
+    const auto lut = _mm_loadu_si128(reinterpret_cast<const __m128i*>(PieceToPieceBit.data()));
+    #ifdef USE_AVX512ICL
+    const u64 valid = _mm512_cmpneq_epi8_mask(squares, set1(SQ_NONE));
+    return _mm512_maskz_shuffle_epi8(valid, _mm512_broadcast_i32x4(lut), pieces);
+    #else
+    const Vec invalid = {
+      _mm256_cmpeq_epi8(squares[0], _mm256_set1_epi8(SQ_NONE)),
+      _mm256_cmpeq_epi8(squares[1], _mm256_set1_epi8(SQ_NONE)),
+    };
+    return {
+      _mm256_andnot_si256(invalid[0],
+                          _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(lut), pieces[0])),
+      _mm256_andnot_si256(invalid[1],
+                          _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(lut), pieces[1])),
+    };
+    #endif
 }
 
-inline __m512i convert_pieces_to_pbit(__m512i squares, __m512i pieces) {
-    const u64 valid = _mm512_cmpneq_epi8_mask(squares, _mm512_set1_epi8(SQ_NONE));
-    return _mm512_maskz_shuffle_epi8(
-      valid, _mm512_broadcast_i32x4(_mm_loadu_epi8(PieceToPieceBit.data())), pieces);
-}
-
-inline u64 find_closest(__m512i pbit) {
+inline u64 find_closest(Vec pbit) {
     const u64 occupied = non_zero(pbit);
     const u64 o        = occupied | 0x8181818181818181ULL;
     return (o ^ (o - 0x0303030303030303ULL)) & occupied;
 }
 
-inline u64 outgoing_threats(Piece pc, __m512i pbit, u64 closest) {
-    return OutgoingThreatsMask[pc]
-         & non_zero(_mm512_and_si512(pbit, _mm512_set1_epi8(OutgoingInclusions[pc]))) & closest;
+inline u64 outgoing_threats(Piece pc, Vec pbit, u64 closest) {
+    return OutgoingThreatsMask[pc] & non_zero(pbit & set1(OutgoingInclusions[pc])) & closest;
 }
 
-inline u64 incoming_threats(Piece pc, __m512i pbit, u64 closest) {
-    return non_zero(
-             _mm512_and_si512(_mm512_and_si512(pbit, _mm512_loadu_epi8(IncomingThreatsMask.data())),
-                              _mm512_set1_epi8(IncomingInclusions[pc])))
+inline u64 incoming_threats(Piece pc, Vec pbit, u64 closest) {
+    return non_zero(pbit & load(IncomingThreatsMask.data()) & set1(IncomingInclusions[pc]))
          & closest;
 }
 
-inline u64 find_sliders(__m512i pbit, u64 closest) {
-    return non_zero(_mm512_and_si512(pbit, _mm512_loadu_epi8(SliderMask.data()))) & closest;
+inline u64 find_sliders(Vec pbit, u64 closest) {
+    return non_zero(pbit & load(SliderMask.data())) & closest;
 }
 
 #endif

@@ -399,13 +399,13 @@ inline void Position::remove_piece(Square s, DirtyThreats* const dts) {
     pieceCount[make_piece(color_of(pc), ALL_PIECES)]--;
 }
 
-#ifdef USE_AVX512ICL
+#if defined(USE_AVX2) || defined(USE_AVX512ICL)
 void update_piece_threats_on_move(
   std::array<Piece, SQUARE_NB>& board, Piece pc, Square from, Square to, DirtyThreats* const dts);
 #endif
 
 inline void Position::move_piece(Square from, Square to, DirtyThreats* const dts) {
-#ifdef USE_AVX512ICL
+#if defined(USE_AVX2) || defined(USE_AVX512ICL)
     if (dts)
     {
         Piece    pc     = board[from];
@@ -436,13 +436,13 @@ inline void Position::move_piece(Square from, Square to, DirtyThreats* const dts
         update_piece_threats<true>(pc, to, dts, from);
 }
 
-#ifdef USE_AVX512ICL
+#if defined(USE_AVX2) || defined(USE_AVX512ICL)
 void update_piece_threats_on_mutate(
   std::array<Piece, SQUARE_NB>& board, Piece oldPc, Piece pc, Square s, DirtyThreats* const dts);
 #endif
 
 inline void Position::swap_piece(Square s, Piece pc, DirtyThreats* const dts) {
-#ifdef USE_AVX512ICL
+#if defined(USE_AVX2) || defined(USE_AVX512ICL)
     if (dts)
     {
         Piece old = board[s];
