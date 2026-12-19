@@ -227,7 +227,7 @@ inline Vec load(const void* ptr) {
     };
 }
 
-inline Vec store(void* ptr, Vec v) {
+inline void store(void* ptr, Vec v) {
     _mm256_storeu_si256(static_cast<__m256i*>(ptr) + 0, v[0]);
     _mm256_storeu_si256(static_cast<__m256i*>(ptr) + 1, v[1]);
 }
