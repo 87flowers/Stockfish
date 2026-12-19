@@ -24,6 +24,10 @@
 
 #include "types.h"
 
+#ifdef USE_NEON
+    #include <arm_neon.h>
+#endif
+
 namespace Stockfish {
 namespace Geometry {
 
@@ -244,13 +248,21 @@ using vec = uint8x16x4_t;
 inline u64 to_mask(vec v) {
     const uint8x16_t mask{0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
                           0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80};
-    const auto       v = vpaddq_u8(vpaddq_u8(raw.val[0] & mask, raw.val[1] & mask),
-                                   vpaddq_u8(raw.val[2] & mask, raw.val[3] & mask));
-    return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(v, v)), 0);
+    const auto       x = vpaddq_u8(vpaddq_u8(v.val[0] & mask, v.val[1] & mask),
+                                   vpaddq_u8(v.val[2] & mask, v.val[3] & mask));
+    return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(x, x)), 0);
 }
 inline vec set1(u8 x) {
     const uint8x16_t vx = vdupq_n_u8(x);
     return {{vx, vx, vx, vx}};
+}
+inline vec operator&(vec x, vec y) {
+    return {{
+        x.val[0] & y.val[0],
+        x.val[1] & y.val[1],
+        x.val[2] & y.val[2],
+        x.val[3] & y.val[3],
+    }};
 }
 
 inline u64 non_zero(vec v) {
@@ -281,27 +293,23 @@ inline vec permute_board(vec squares, const std::array<Piece, SQUARE_NB>& board)
 }
 
 inline u64 exclusion_mask(vec squares, Square s) {
-    const vec iota{{{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-                    {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
-                    {32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47},
-                    {48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63}}};
-
     const auto ignoreVec = vdupq_n_u8(static_cast<u8>(s));
     return ~to_mask({{
-      vceqq_u8(iota.val[0], ignoreVec),
-      vceqq_u8(iota.val[1], ignoreVec),
-      vceqq_u8(iota.val[2], ignoreVec),
-      vceqq_u8(iota.val[3], ignoreVec),
+      vceqq_u8(squares.val[0], ignoreVec),
+      vceqq_u8(squares.val[1], ignoreVec),
+      vceqq_u8(squares.val[2], ignoreVec),
+      vceqq_u8(squares.val[3], ignoreVec),
     }});
 }
 
 inline vec convert_pieces_to_pbit(vec squares, vec pieces) {
     const auto lut = vld1q_u8(reinterpret_cast<const u8*>(PieceToPieceBit.data()));
+    const auto none = vdupq_n_u8(64);
     return {{
-      vandq_u8(vqtbl1q_u8(lut, pieces.val[0]), vmvnq_u8(vshrq_n_s8(squares.val[0], 6))),
-      vandq_u8(vqtbl1q_u8(lut, pieces.val[1]), vmvnq_u8(vshrq_n_s8(squares.val[1], 6))),
-      vandq_u8(vqtbl1q_u8(lut, pieces.val[2]), vmvnq_u8(vshrq_n_s8(squares.val[2], 6))),
-      vandq_u8(vqtbl1q_u8(lut, pieces.val[3]), vmvnq_u8(vshrq_n_s8(squares.val[3], 6))),
+      vandq_u8(vqtbl1q_u8(lut, pieces.val[0]), vmvnq_u8(vceqq_u8(squares.val[0], none))),
+      vandq_u8(vqtbl1q_u8(lut, pieces.val[1]), vmvnq_u8(vceqq_u8(squares.val[1], none))),
+      vandq_u8(vqtbl1q_u8(lut, pieces.val[2]), vmvnq_u8(vceqq_u8(squares.val[2], none))),
+      vandq_u8(vqtbl1q_u8(lut, pieces.val[3]), vmvnq_u8(vceqq_u8(squares.val[3], none))),
     }};
 }
 

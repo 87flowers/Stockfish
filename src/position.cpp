@@ -1353,6 +1353,7 @@ void update_piece_threats_on_move(
   std::array<Piece, SQUARE_NB>& board, Piece pc, Square from, Square to, DirtyThreats* const dts) {
     using namespace Geometry;
 
+#ifdef USE_AVX512ICL
     __m512i    mb        = _mm512_loadu_si512(board.data());
     const auto src_board = mb;
 
@@ -1360,6 +1361,12 @@ void update_piece_threats_on_move(
     mb = _mm512_mask_blend_epi8(square_bb(to), mb, _mm512_set1_epi8(pc));
     _mm512_storeu_si512(board.data(), mb);
     const auto dst_board = mb;
+#else
+    const auto src_board = board;
+    board[from] = NO_PIECE;
+    board[to] = pc;
+    const auto dst_board = board;
+#endif
 
     const auto src_squares     = rayspace_permutation_for(from);
     const auto dst_squares     = rayspace_permutation_for(to);
@@ -1401,11 +1408,15 @@ void update_piece_threats_on_mutate(
   std::array<Piece, SQUARE_NB>& board, Piece oldPc, Piece pc, Square s, DirtyThreats* const dts) {
     using namespace Geometry;
 
+#ifdef USE_AVX512ICL
     __m512i    mb        = _mm512_loadu_si512(board.data());
     const auto src_board = mb;
-
     mb = _mm512_mask_blend_epi8(square_bb(s), mb, _mm512_set1_epi8(pc));
     _mm512_storeu_si512(board.data(), mb);
+#else
+    const auto src_board = board;
+    board[s] = pc;
+#endif
 
     const auto squares = rayspace_permutation_for(s);
     const auto pieces  = permute_board(squares, src_board);
