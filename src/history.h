@@ -182,6 +182,9 @@ using PieceToCorrectionHistory = Stats<i16, CORRECTION_HISTORY_LIMIT, PIECE_NB, 
 // ContinuationCorrectionHistory is the combined correction history of a given pair of moves
 using ContinuationCorrectionHistory = MultiArray<PieceToCorrectionHistory, PIECE_NB, SQUARE_NB>;
 
+// CrossCorrectionHistory is the cross correction history of a hash with a given move.
+using CrossCorrectionHistory = MultiArray<PieceToCorrectionHistory, CORRHIST_BASE_SIZE>;
+
 using TTMoveHistory = StatsEntry<i16, 8192>;
 
 struct ContinuationHistoryBlock {
@@ -196,7 +199,8 @@ struct SharedHistories {
     SharedHistories(usize threadCount) :
         correctionHistory(threadCount),
         continuationHistoryBlock(make_unique_large_page<ContinuationHistoryBlock>()),
-        pawnHistory(threadCount) {
+        pawnHistory(threadCount),
+        crossCorrectionHistory(make_unique_large_page<CrossCorrectionHistory>()) {
         assert((threadCount & (threadCount - 1)) == 0 && threadCount != 0);
         sizeMinus1         = correctionHistory.get_size() - 1;
         pawnHistSizeMinus1 = pawnHistory.get_size() - 1;
@@ -236,10 +240,17 @@ struct SharedHistories {
         return correctionHistory[pos.non_pawn_key(c) & sizeMinus1];
     }
 
+    auto& pawn_cross_correction_entry(const Position& pos) {
+        return (*crossCorrectionHistory)[pos.pawn_key() & sizeMinus1];
+    }
+    const auto& pawn_cross_correction_entry(const Position& pos) const {
+        return (*crossCorrectionHistory)[pos.pawn_key() & sizeMinus1];
+    }
+
     UnifiedCorrectionHistory               correctionHistory;
     LargePagePtr<ContinuationHistoryBlock> continuationHistoryBlock;
     PawnHistory                            pawnHistory;
-
+    LargePagePtr<CrossCorrectionHistory>   crossCorrectionHistory;
 
    private:
     usize sizeMinus1, pawnHistSizeMinus1;
