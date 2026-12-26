@@ -1411,8 +1411,8 @@ moves_loop:  // When in check, search starts here
                 if (!ss->inCheck && value > ss->staticEval)
                 {
                     const int bonus =
-                      std::clamp(int(value - ss->staticEval) * 704 / 1024,
-                                 -CORRECTION_HISTORY_LIMIT / 4, CORRECTION_HISTORY_LIMIT / 4);
+                      std::clamp(int(value - ss->staticEval) * 704 / 1024, -1024, 1024);
+                    // dbg_mean_of(bonus, 0);
                     update_correction_history(pos, ss, *this, 1098 * bonus / 1024);
                 }
 
@@ -1720,9 +1720,9 @@ moves_loop:  // When in check, search starts here
     if (!ss->inCheck && !(bestMove && pos.capture(bestMove))
         && (bestValue > ss->staticEval) == bool(bestMove))
     {
-        auto bonus =
-          std::clamp(int(bestValue - ss->staticEval) * depth * (bestMove ? 12 : 19) / 128,
-                     -CORRECTION_HISTORY_LIMIT / 4, CORRECTION_HISTORY_LIMIT / 4);
+        auto bonus = std::clamp(
+          int(bestValue - ss->staticEval) * depth * (bestMove ? 12 : 19) / 128, -1536, 768);
+        // dbg_mean_of(bonus, 1);
         update_correction_history(pos, ss, *this, 1057 * bonus / 1024);
     }
 
