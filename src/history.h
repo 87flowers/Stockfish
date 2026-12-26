@@ -163,6 +163,7 @@ struct CorrectionBundle {
     StatsEntry<T, D, true> minor;
     StatsEntry<T, D, true> nonPawnWhite;
     StatsEntry<T, D, true> nonPawnBlack;
+    StatsEntry<T, D, true> cont;
 
     void fill(T val) {
         pawn[0]      = val;
@@ -170,17 +171,12 @@ struct CorrectionBundle {
         minor        = val;
         nonPawnWhite = val;
         nonPawnBlack = val;
+        cont         = val;
     }
 };
 
 using UnifiedCorrectionHistory =
   DynStats<CorrectionBundle<i16, CORRECTION_HISTORY_LIMIT>, CORRHIST_BASE_SIZE>;
-
-// PieceToCorrectionHistory is addressed by a move's [piece][to]
-using PieceToCorrectionHistory = Stats<i16, CORRECTION_HISTORY_LIMIT, PIECE_NB, SQUARE_NB>;
-
-// ContinuationCorrectionHistory is the combined correction history of a given pair of moves
-using ContinuationCorrectionHistory = MultiArray<PieceToCorrectionHistory, PIECE_NB, SQUARE_NB>;
 
 using TTMoveHistory = StatsEntry<i16, 8192>;
 
@@ -236,10 +232,16 @@ struct SharedHistories {
         return correctionHistory[pos.non_pawn_key(c) & sizeMinus1];
     }
 
+    auto& continuation_correction_entry(u64 mh0, u64 mh1) {
+        return correctionHistory[(mh0 ^ mh1) & sizeMinus1];
+    }
+    const auto& continuation_correction_entry(u64 mh0, u64 mh1) const {
+        return correctionHistory[(mh0 ^ mh1) & sizeMinus1];
+    }
+
     UnifiedCorrectionHistory               correctionHistory;
     LargePagePtr<ContinuationHistoryBlock> continuationHistoryBlock;
     PawnHistory                            pawnHistory;
-
 
    private:
     usize sizeMinus1, pawnHistSizeMinus1;

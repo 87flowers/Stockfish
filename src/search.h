@@ -114,24 +114,24 @@ struct PVMoves {
 // shallower and deeper in the tree during the search. Each search thread has
 // its own array of Stack objects, indexed by the current ply.
 struct Stack {
-    PVMoves*                  pv;
-    PieceToHistory*           continuationHistory;
-    PieceToCorrectionHistory* continuationCorrectionHistory;
-    CaptureHistoryEntry*      captureEntry;
-    int                       ply;
-    Move                      currentMove;
-    Move                      excludedMove;
-    Value                     staticEval;
-    int                       statScore;
-    int                       moveCount;
-    bool                      inCheck;
-    bool                      ttPv;
-    bool                      ttHit;
-    bool                      followPV;
-    int                       cutoffCnt;
-    int                       reduction;
-    int                       priorNMPFailHigh;
-    Value                     evalRecord;
+    PVMoves*             pv;
+    PieceToHistory*      continuationHistory;
+    u64                  moveHash;
+    CaptureHistoryEntry* captureEntry;
+    int                  ply;
+    Move                 currentMove;
+    Move                 excludedMove;
+    Value                staticEval;
+    int                  statScore;
+    int                  moveCount;
+    bool                 inCheck;
+    bool                 ttPv;
+    bool                 ttHit;
+    bool                 followPV;
+    int                  cutoffCnt;
+    int                  reduction;
+    int                  priorNMPFailHigh;
+    Value                evalRecord;
 };
 
 
@@ -339,8 +339,7 @@ class Worker {
     ButterflyHistory mainHistory;
     LowPlyHistory    lowPlyHistory;
 
-    CapturePieceToHistory         captureHistory;
-    ContinuationCorrectionHistory continuationCorrectionHistory;
+    CapturePieceToHistory captureHistory;
 
     TTMoveHistory    ttMoveHistory;
     SharedHistories& sharedHistory;
